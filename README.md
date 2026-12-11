@@ -578,7 +578,43 @@ curl -i http://localhost:8080/api/generate -H "Authorization: Bearer never-seen-
 docker start gateway-postgres  # 测完记得重新启动
 ```
 
-## 下一步：用量审计日志（规划中）
+## New：用量审计日志 
 
-计划新增 `usage_logs` 表，记录每次调用的租户、模型、状态码、耗时，
+计划新增 `sui_usage_logs` 表，记录每次调用的租户、模型、状态码、耗时，
 写入方式采用异步批量（channel + 后台 goroutine），避免拖慢主请求路径。
+
+```
+… → Routing → Quota → UsageMiddleware(新) → proxyHandler
+                          │ 包装 ResponseWriter，从响应里解析 token 数
+                          ▼
+                    usage.Recorder（channel，满了就丢弃并计数，不阻塞请求）
+                          ▼ 后台 goroutine：每 500 条或每 1 秒写一批
+                    PostgreSQL: usage_logs ──（定时汇总）──► usage_daily ──► 月度账单
+```
+汇总和出账（SQL）
+每天凌晨把前一天的明细汇总一次，用定时任务或 k8s CronJob 跑都可以：
+
+```
+INSERT INTO sui_usage_daily
+SELECT tenant_id, (created_at AT TIME ZONE 'Asia/Shanghai')::date, model,
+       count(*), sum(input_tokens), sum(output_tokens), sum(cost_micro)
+FROM sui_usage_logs
+WHERE billable
+  AND created_at >= \$1 AND created_at < \$2
+GROUP BY 1,2,3
+ON CONFLICT (tenant_id, day, model) DO UPDATE
+SET requests = EXCLUDED.requests, input_tokens = EXCLUDED.input_tokens,
+    output_tokens = EXCLUDED.output_tokens, cost_micro = EXCLUDED.cost_micro;
+```
+出月度账单：
+```
+SELECT tenant_id, model, sum(requests), sum(input_tokens), sum(output_tokens),
+       sum(cost_micro) / 1e6 AS amount_yuan
+FROM sui_usage_daily
+WHERE day >= '2026-12-01' AND day < '2027-01-01'
+GROUP BY ROLLUP (tenant_id, model);
+汇总时用的时区要和配额一致。配额默认按 UTC 划分一天，可以通过 WithQuotaLocation 改成 Asia/Shanghai 
+quota.go
+```
+两边不一致的话，账单和配额会对不上。
+

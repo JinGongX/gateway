@@ -48,6 +48,10 @@ func DefaultEndpointPolicy() *EndpointPolicy {
 		Endpoint{http.MethodPost, "/api/chat"},
 		Endpoint{http.MethodPost, "/api/embed"},
 		Endpoint{http.MethodPost, "/api/embeddings"},
+
+		Endpoint{http.MethodPost, "/v1/chat/completions"},
+		Endpoint{http.MethodPost, "/v1/completions"},
+		Endpoint{http.MethodPost, "/v1/embeddings"},
 	)
 }
 

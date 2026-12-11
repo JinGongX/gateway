@@ -20,6 +20,7 @@ import (
 	"gateway/internal/middleware"
 	"gateway/internal/proxy"
 	"gateway/internal/router"
+	"gateway/internal/usage"
 
 	"github.com/gin-gonic/gin"
 )
@@ -47,6 +48,9 @@ type engineDeps struct {
 	drainer         *health.Drainer // 优雅关闭时置为 draining；nil 表示永不下线（测试用）
 	streamWriteIdle time.Duration   // 流式响应滚动写超时；0 = 不启用
 	maxStream       time.Duration   // 单个流总时长上限；0 = 不限制
+
+	usageSink usage.Sink // 为 nil 时不启用计费（老测试不用改）
+	pricer    usage.Pricer
 }
 
 // buildEngine 创建 gin 引擎并挂上全部路由与中间件。
@@ -152,20 +156,39 @@ func buildEngine(deps engineDeps) *gin.Engine {
 	// 	middleware.RoutingMiddleware(deps.modelRouter, deps.maxBodyBytes),
 	// 	middleware.QuotaMiddleware(deps.quotaTracker, deps.metrics),
 	// )
-	api.Use(
-		middleware.AuthMiddleware(deps.tenantStore, deps.metrics),
-		middleware.RateLimitMiddleware(deps.rateLimiter, deps.metrics),
-		middleware.EndpointMiddleware(endpoints),
-		middleware.RoutingMiddleware(deps.modelRouter, deps.maxBodyBytes),
-		middleware.QuotaMiddleware(deps.quotaTracker, deps.metrics),
-	)
+	// api.Use(
+	// 	middleware.AuthMiddleware(deps.tenantStore, deps.metrics),
+	// 	middleware.RateLimitMiddleware(deps.rateLimiter, deps.metrics),
+	// 	middleware.EndpointMiddleware(endpoints),
+	// 	middleware.RoutingMiddleware(deps.modelRouter, deps.maxBodyBytes),
+	// 	middleware.QuotaMiddleware(deps.quotaTracker, deps.metrics),
+
+	// 	middleware.UsageMiddleware(deps.usageSink, deps.pricer), // 新增
+
+	// )
 	//   2.5 Endpoint 接口白名单：只放行明确列出的推理接口（见 router/endpoints.go），
 	//                /api/pull、/api/delete 这类运维接口一律 404。放在 RateLimit 之后，
 	//                所以拿合法 key 扫路径同样会被限流；放在 Routing/Quota 之前，
 	//                所以被拒的请求不读 body、不消耗配额。
 
 	//api.Any("/*path", proxyHandler(deps.proxyPool))
-	api.Any("/*path", proxyHandler(deps.proxyPool, deps.streamWriteIdle, deps.maxStream))
+	//api.Any("/*path", proxyHandler(deps.proxyPool, deps.streamWriteIdle, deps.maxStream))
+
+	apiChain := []gin.HandlerFunc{
+		middleware.AuthMiddleware(deps.tenantStore, deps.metrics),
+		middleware.RateLimitMiddleware(deps.rateLimiter, deps.metrics),
+		middleware.EndpointMiddleware(endpoints),
+		middleware.RoutingMiddleware(deps.modelRouter, deps.maxBodyBytes),
+		middleware.QuotaMiddleware(deps.quotaTracker, deps.metrics),
+		middleware.UsageMiddleware(deps.usageSink, deps.pricer),
+	}
+	proxy := proxyHandler(deps.proxyPool, deps.streamWriteIdle, deps.maxStream)
+
+	api = r.Group("/api", apiChain...)
+	api.Any("/*path", proxy)
+
+	v1 := r.Group("/v1", apiChain...) // 新增：OpenAI 兼容路径
+	v1.Any("/*path", proxy)
 
 	return r
 }

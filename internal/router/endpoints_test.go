@@ -38,6 +38,15 @@ func TestDefaultEndpointPolicy(t *testing.T) {
 		{"GET generate", http.MethodGet, "/api/generate", MethodNotAllowed, []string{"POST"}},
 		{"DELETE chat", http.MethodDelete, "/api/chat", MethodNotAllowed, []string{"POST"}},
 		{"OPTIONS embed", http.MethodOptions, "/api/embed", MethodNotAllowed, []string{"POST"}},
+
+		// OpenAI 兼容路径
+		{"v1 chat", http.MethodPost, "/v1/chat/completions", Allowed, nil},
+		{"v1 completions", http.MethodPost, "/v1/completions", Allowed, nil},
+		{"v1 embeddings", http.MethodPost, "/v1/embeddings", Allowed, nil},
+		{"v1 models 不开放", http.MethodGet, "/v1/models", NotFound, nil},
+		{"v1 尾部斜杠", http.MethodPost, "/v1/chat/completions/", NotFound, nil},
+		{"v1 大小写", http.MethodPost, "/V1/chat/completions", NotFound, nil},
+		{"GET v1 chat", http.MethodGet, "/v1/chat/completions", MethodNotAllowed, []string{"POST"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

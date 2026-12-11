@@ -48,6 +48,9 @@ type Metrics struct {
 	quotaRefunds    *prometheus.CounterVec
 
 	redisFallback *prometheus.CounterVec
+
+	usageDropped prometheus.Counter
+	usageFailed  prometheus.Counter
 }
 
 // New 创建指标集合，并注册 Go 运行时/进程自身的指标
@@ -112,6 +115,15 @@ func New() *Metrics {
 			Name:      "redis_fallback_total",
 			Help:      "Redis 不可用导致降级到本地限流/配额的次数，按组件分类（ratelimit / quota）。持续增长说明 Redis 故障中，租户额度只被本地粗略限制",
 		}, []string{"component"}),
+
+		usageDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace, Name: "usage_dropped_total",
+			Help: "用量队列已满被丢弃的记录数（>0 说明账单会少记，需告警）",
+		}),
+		usageFailed: prometheus.NewCounter(prometheus.CounterOpts{
+			Namespace: namespace, Name: "usage_write_failed_total",
+			Help: "批量写 PostgreSQL 失败而丢失的用量记录数",
+		}),
 	}
 
 	registry.MustRegister(
@@ -124,6 +136,8 @@ func New() *Metrics {
 		m.quotaRejected,
 		m.quotaRefunds,
 		m.redisFallback,
+		m.usageDropped,
+		m.usageFailed,
 		collectors.NewGoCollector(),
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{}),
 	)
@@ -176,6 +190,9 @@ func (m *Metrics) IncQuotaRefund(ok bool) {
 	}
 	m.quotaRefunds.WithLabelValues(result).Inc()
 }
+
+func (m *Metrics) IncUsageDropped()     { m.usageDropped.Inc() }
+func (m *Metrics) AddUsageFailed(n int) { m.usageFailed.Add(float64(n)) }
 
 // 鉴权失败的原因分类（故意用有限枚举而不是把错误信息当标签）：
 const (

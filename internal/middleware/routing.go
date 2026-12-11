@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 
 	"gateway/internal/router"
+	"gateway/internal/usage"
 
 	"github.com/gin-gonic/gin"
 )
@@ -50,6 +52,17 @@ func RoutingMiddleware(rt *router.Router, maxBodyBytes int64) gin.HandlerFunc {
 			return
 		}
 
+		// OpenAI 兼容接口的流式请求，补上 stream_options.include_usage=true，
+		// 否则 vLLM 不会在流里返回 usage，计费拿不到 token。
+		if usage.IsOpenAIPath(c.Request.URL.Path) {
+			if rewritten, changed := usage.EnsureStreamUsage(body); changed {
+				body = rewritten
+				c.Request.Body = io.NopCloser(bytes.NewReader(body))
+				c.Request.ContentLength = int64(len(body)) // 必须同步，否则上游按旧长度截断/等待
+				c.Request.Header.Set("Content-Length", strconv.Itoa(len(body)))
+			}
+		}
+
 		route, ok := rt.Resolve(probe.Model)
 		if !ok {
 			c.AbortWithStatusJSON(http.StatusBadRequest, gin.H{
@@ -59,6 +72,7 @@ func RoutingMiddleware(rt *router.Router, maxBodyBytes int64) gin.HandlerFunc {
 		}
 
 		c.Set(BackendContextKey, route.Backend)
+		c.Set(ModelContextKey, probe.Model) // 新增：给 UsageMiddleware 计价用
 		c.Next()
 	}
 }

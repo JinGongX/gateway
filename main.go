@@ -28,6 +28,7 @@ import (
 	"gateway/internal/ratelimit"
 	"gateway/internal/redisclient"
 	"gateway/internal/router"
+	"gateway/internal/usage"
 )
 
 func main() {
@@ -108,6 +109,16 @@ func main() {
 
 	// 指标集合（/metrics 端点，供 Prometheus 抓取）
 	appMetrics := metrics.New()
+
+	pricer, err := usage.NewPGPricer(context.Background(), pgPool, time.Minute)
+	if err != nil {
+		fatal(appLogger, "加载模型价格失败（是否执行了 0002_usage_billing.sql？）", err)
+	}
+	defer pricer.Close()
+
+	usageRecorder := usage.NewRecorder(pgPool, 10000,
+		usage.WithHooks(appMetrics.IncUsageDropped, appMetrics.AddUsageFailed))
+
 	secs := func(n int) time.Duration { return time.Duration(n) * time.Second }
 	secsOr := func(n, def int) time.Duration {
 		if n <= 0 {
@@ -183,6 +194,9 @@ func main() {
 		drainer:         drainer,
 		streamWriteIdle: secsOr(cfg.Server.StreamWriteTimeoutSeconds, 30),
 		maxStream:       secsOr(cfg.Server.MaxStreamSeconds, 900),
+
+		usageSink: usageRecorder,
+		pricer:    pricer,
 	})
 
 	// ---------- 5. 启动 HTTP 服务，并支持优雅关闭 ----------
@@ -233,8 +247,11 @@ func main() {
 		grace = secsOr(cfg.Server.MaxStreamSeconds, 900) + 30*time.Second
 	}
 	if err := gracefulShutdown(srv, drainer, secsOr(cfg.Server.DrainSeconds, 5), grace, appLogger); err != nil {
+		usageRecorder.Close() // 强制退出前也尽量把已收集的用量写掉
 		fatal(appLogger, "优雅关闭失败", err)
 	}
+
+	usageRecorder.Close() // 把队列里剩余的用量写完
 	appLogger.Info("网关已安全关闭")
 }
 
